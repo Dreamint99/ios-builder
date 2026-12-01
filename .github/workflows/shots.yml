@@ -1,0 +1,79 @@
+# iPhone 6.9" simulator screenshots for a PRIVATE app repo (debug build, light + dark).
+# The app may read SHOT_ROUTE / SHOT_DELAY from its process environment in debug builds to open a given screen.
+# Only screenshots and the app's error lines are kept (public artifact) — never the full log.
+name: Shots
+run-name: shots ${{ inputs.repo }} ${{ inputs.ref }}
+on:
+  workflow_dispatch:
+    inputs:
+      repo: { description: 'App repo name under Dreamint99', required: true }
+      ref: { description: 'Branch or tag', required: true, default: ios-release }
+      app_dir: { description: 'Flutter app folder in the repo', required: true, default: '.' }
+      bundle: { description: 'Bundle id', required: true }
+      routes: { description: 'Space-separated SHOT_ROUTE values ("-" = none)', required: false, default: '-' }
+      wait: { description: 'Seconds to wait before each screenshot', required: false, default: '25' }
+      dart_defines: { description: 'Extra --dart-define=K=V (public values only)', required: false, default: '' }
+      x86: { description: 'x86_64-only simulator build (ML Kit apps)', required: false, default: 'false' }
+      modes: { description: 'light dark', required: false, default: 'light dark' }
+jobs:
+  shots:
+    runs-on: macos-26
+    timeout-minutes: 75
+    defaults: { run: { working-directory: 'src/${{ inputs.app_dir }}' } }
+    steps:
+      - uses: actions/checkout@v4
+        with: { repository: 'Dreamint99/${{ inputs.repo }}', ref: '${{ inputs.ref }}', token: '${{ secrets.SOURCE_TOKEN }}', path: src }
+      - name: Xcode 26
+        run: |
+          X=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1); [ -n "$X" ] && sudo xcode-select -s "$X"
+          xcodebuild -version
+      - uses: subosito/flutter-action@v2
+        with: { flutter-version: '3.47.7', channel: stable, cache: true }
+      - name: Simulator build
+        run: |
+          flutter pub get >$RUNNER_TEMP/pub.log 2>&1 || { tail -40 $RUNNER_TEMP/pub.log; exit 1; }
+          if [ "${{ inputs.x86 }}" = "true" ]; then
+            python3 - <<'PY'
+          from pathlib import Path
+          p = Path('ios/Podfile'); s = p.read_text()
+          s = s.replace("flutter_additional_ios_build_settings(target)", "flutter_additional_ios_build_settings(target)\n    target.build_configurations.each { |c| c.build_settings['EXCLUDED_ARCHS[sdk=iphonesimulator*]'] = 'arm64' }")
+          p.write_text(s)
+          x = Path('ios/Runner.xcodeproj/project.pbxproj'); t = x.read_text()
+          t = t.replace('CODE_SIGN_ENTITLEMENTS = Runner/Runner.entitlements;', 'CODE_SIGN_ENTITLEMENTS = Runner/Runner.entitlements;\n\t\t\t\t"EXCLUDED_ARCHS[sdk=iphonesimulator*]" = arm64;')
+          x.write_text(t)
+          PY
+          fi
+          flutter build ios --simulator --debug ${{ inputs.dart_defines }} >$RUNNER_TEMP/build.log 2>&1 \
+            || { grep -iE "error|failed" $RUNNER_TEMP/build.log | tail -40; exit 1; }
+      - name: Boot simulator
+        run: |
+          DEV=$(xcrun simctl list devices available | grep -E "iPhone 17 Pro Max|iPhone 16 Pro Max" | head -1 | sed -E 's/.*\(([0-9A-F-]{36})\).*/\1/')
+          echo "DEV=$DEV" >> $GITHUB_ENV
+          xcrun simctl boot "$DEV"; xcrun simctl bootstatus "$DEV" -b
+          xcrun simctl status_bar "$DEV" override --time 9:41 --batteryState charged --batteryLevel 100 --cellularBars 4 --wifiBars 3
+          xcrun simctl install "$DEV" build/ios/iphonesimulator/Runner.app
+          for p in camera microphone photos location notifications; do xcrun simctl privacy "$DEV" grant $p ${{ inputs.bundle }} 2>/dev/null || true; done
+      - name: Screenshots
+        run: |
+          mkdir -p $GITHUB_WORKSPACE/shots
+          xcrun simctl spawn "$DEV" log stream --style compact --predicate 'process == "Runner"' > $RUNNER_TEMP/app.log 2>&1 &
+          for mode in ${{ inputs.modes }}; do
+            xcrun simctl ui "$DEV" appearance $mode
+            n=0
+            for r in ${{ inputs.routes }}; do
+              n=$((n+1))
+              xcrun simctl terminate "$DEV" ${{ inputs.bundle }} 2>/dev/null || true
+              if [ "$r" = "-" ]; then xcrun simctl launch "$DEV" ${{ inputs.bundle }} >/dev/null
+              else SIMCTL_CHILD_SHOT_ROUTE="$r" xcrun simctl launch "$DEV" ${{ inputs.bundle }} >/dev/null; fi
+              sleep 6; xcrun simctl io "$DEV" screenshot "$GITHUB_WORKSPACE/shots/$mode-$n-a.png" >/dev/null 2>&1
+              sleep ${{ inputs.wait }}; xcrun simctl io "$DEV" screenshot "$GITHUB_WORKSPACE/shots/$mode-$n-$(echo $r | tr '/?=&' '____').png" >/dev/null 2>&1
+            done
+          done
+          kill %1 2>/dev/null || true
+          # Keep only error-ish lines (no tokens are logged by these apps' error paths; strip long base64-ish strings anyway).
+          grep -iE "exception|error|crash|fatal|flutter:" $RUNNER_TEMP/app.log | sed -E 's/[A-Za-z0-9_.-]{40,}/<redacted>/g' | tail -300 > $GITHUB_WORKSPACE/shots/errors.log || true
+          xcrun simctl spawn "$DEV" log show --last 30m --predicate 'process == "ReportCrash"' --style compact 2>/dev/null | grep -i runner | tail -20 >> $GITHUB_WORKSPACE/shots/errors.log || true
+          ls ~/Library/Logs/DiagnosticReports 2>/dev/null | grep -i runner >> $GITHUB_WORKSPACE/shots/errors.log || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: shots, path: shots, retention-days: 3 }
