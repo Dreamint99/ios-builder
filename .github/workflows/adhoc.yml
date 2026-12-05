@@ -1,0 +1,86 @@
+# Ad Hoc .ipa for registered test iPhones (used when TestFlight installs fail). Same build as testflight.yml, but the
+# archive is exported with an Ad Hoc profile. The profile comes in ENCRYPTED (input adhoc_profile_enc, base64), and the
+# .ipa leaves ENCRYPTED (artifact), both with the dist.p12 password (derived from ASC_KEY_P8): nothing readable is public.
+name: AdHoc
+run-name: adhoc ${{ inputs.repo }} ${{ inputs.ref }} build ${{ inputs.build_number }}
+on:
+  workflow_dispatch:
+    inputs:
+      repo: { description: 'App repo name under Dreamint99', required: true }
+      ref: { description: 'Branch or tag', required: true, default: ios-release }
+      app_dir: { description: 'Flutter app folder in the repo', required: true, default: '.' }
+      build_number: { description: 'Build number', required: true }
+      bundle_id: { description: 'Main bundle id', required: true }
+      profile_name: { description: 'Ad Hoc profile name', required: true }
+      adhoc_profile_enc: { description: 'Encrypted Ad Hoc profile (base64)', required: true }
+      dart_defines: { description: 'Extra --dart-define=K=V (public values only)', required: false, default: '' }
+jobs:
+  adhoc:
+    runs-on: macos-26
+    timeout-minutes: 90
+    defaults: { run: { working-directory: 'src/${{ inputs.app_dir }}' } }
+    steps:
+      - uses: actions/checkout@v4
+        with: { repository: 'Dreamint99/${{ inputs.repo }}', ref: '${{ inputs.ref }}', token: '${{ secrets.SOURCE_TOKEN }}', path: src }
+      - name: Xcode 26
+        run: |
+          X=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1); [ -n "$X" ] && sudo xcode-select -s "$X"
+          xcodebuild -version
+      - uses: subosito/flutter-action@v2
+        with: { flutter-version: '3.47.7', channel: stable, cache: true }
+      - name: Signing keychain + profiles
+        env: { P8: '${{ secrets.ASC_KEY_P8 }}', ENC: '${{ inputs.adhoc_profile_enc }}' }
+        run: |
+          PW=$(python3 ios/ci/p12_password.py)
+          KC=$RUNNER_TEMP/build.keychain; KP=$(uuidgen)
+          security create-keychain -p "$KP" "$KC"; security set-keychain-settings -lut 7200 "$KC"; security unlock-keychain -p "$KP" "$KC"
+          security import ios/ci/dist.p12 -k "$KC" -P "$PW" -T /usr/bin/codesign -T /usr/bin/security >/dev/null
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$KP" "$KC" >/dev/null
+          security list-keychains -d user -s "$KC" $(security list-keychains -d user | tr -d '"')
+          PROF="$HOME/Library/MobileDevice/Provisioning Profiles"; mkdir -p "$PROF"
+          printf '%s' "$ENC" | base64 -d > $RUNNER_TEMP/adhoc.enc
+          ADHOC_PW="$PW" openssl enc -d -aes-256-cbc -pbkdf2 -md sha256 -pass env:ADHOC_PW -in $RUNNER_TEMP/adhoc.enc -out ios/ci/zz_adhoc.mobileprovision
+          for f in ios/ci/*.mobileprovision; do
+            U=$(security cms -D -i "$f" | plutil -extract UUID raw -o - -); cp "$f" "$PROF/$U.mobileprovision"; echo "profile $U"
+          done
+          rm -f ios/ci/zz_adhoc.mobileprovision $RUNNER_TEMP/adhoc.enc
+      - name: Flutter build
+        run: |
+          flutter pub get >$RUNNER_TEMP/pub.log 2>&1 || { tail -40 $RUNNER_TEMP/pub.log; exit 1; }
+          VER=$(grep '^version:' pubspec.yaml | sed -E 's/version: *([^+]+).*/\1/')
+          flutter build ios --release --no-codesign --build-name "$VER" --build-number "${{ inputs.build_number }}" ${{ inputs.dart_defines }} >$RUNNER_TEMP/build.log 2>&1 \
+            || { grep -iE "error|failed" $RUNNER_TEMP/build.log | tail -40; exit 1; }
+          echo "built $VER (${{ inputs.build_number }})"
+      - name: Archive
+        run: |
+          xcodebuild -workspace ios/Runner.xcworkspace -scheme Runner -configuration Release -destination 'generic/platform=iOS' \
+            -archivePath $RUNNER_TEMP/App.xcarchive archive >$RUNNER_TEMP/archive.log 2>&1 \
+            || { grep -E "error:|signing" $RUNNER_TEMP/archive.log | tail -40; exit 1; }
+      - name: Export Ad Hoc + encrypt
+        env: { P8: '${{ secrets.ASC_KEY_P8 }}' }
+        run: |
+          cat > $RUNNER_TEMP/adhoc.plist <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>method</key><string>release-testing</string>
+            <key>teamID</key><string>SFHSMR47FK</string>
+            <key>signingStyle</key><string>manual</string>
+            <key>signingCertificate</key><string>Apple Distribution</string>
+            <key>provisioningProfiles</key><dict><key>${{ inputs.bundle_id }}</key><string>${{ inputs.profile_name }}</string></dict>
+            <key>compileBitcode</key><false/>
+            <key>thinning</key><string>&lt;none&gt;</string>
+          </dict></plist>
+          EOF
+          xcodebuild -exportArchive -archivePath $RUNNER_TEMP/App.xcarchive -exportOptionsPlist $RUNNER_TEMP/adhoc.plist \
+            -exportPath $RUNNER_TEMP/out >$RUNNER_TEMP/export.log 2>&1 || { grep -iE "error" $RUNNER_TEMP/export.log | tail -30; exit 1; }
+          IPA=$(ls $RUNNER_TEMP/out/*.ipa | head -1); ls -la "$IPA" | awk '{print $5}'
+          PW=$(python3 ios/ci/p12_password.py)
+          mkdir -p $RUNNER_TEMP/art
+          ADHOC_PW="$PW" openssl enc -aes-256-cbc -pbkdf2 -md sha256 -pass env:ADHOC_PW -in "$IPA" -out $RUNNER_TEMP/art/app.ipa.enc
+      - uses: actions/upload-artifact@v4
+        with: { name: 'adhoc-${{ inputs.repo }}-${{ inputs.build_number }}', path: '${{ runner.temp }}/art/app.ipa.enc', retention-days: 3 }
+      - if: always()
+        run: |
+          rm -rf "$RUNNER_TEMP"/*.log "$RUNNER_TEMP"/out
+          security delete-keychain $RUNNER_TEMP/build.keychain 2>/dev/null || true
