@@ -1,7 +1,8 @@
 # iOS → TestFlight for a PRIVATE app repo (public runner = free macOS minutes; no app code is stored here).
 # The app repo must contain <app_dir>/ios/ci/{dist.p12, *.mobileprovision, ExportOptions.plist, p12_password.py}
 # and a Runner Release config with manual "Apple Distribution" signing (see Dreamint99/buddy-app ios-release).
-# Secrets: SOURCE_TOKEN (read access to the app repos), ASC_KEY_ID, ASC_ISSUER_ID, ASC_KEY_P8.
+# Secrets: SOURCE_TOKEN (read access to the app repos), ASC_KEY_ID, ASC_ISSUER_ID, ASC_KEY_P8,
+# plus one per app that uses Firebase: <NAME> = base64 of ios/Runner/GoogleService-Info.plist, passed as firebase_secret.
 # Build output is kept out of the public log; only the last error lines are printed on failure.
 name: TestFlight
 run-name: ${{ inputs.repo }} ${{ inputs.ref }} build ${{ inputs.build_number }}
@@ -13,6 +14,7 @@ on:
       app_dir: { description: 'Flutter app folder in the repo', required: true, default: '.' }
       build_number: { description: 'Build number (must grow)', required: true }
       dart_defines: { description: 'Extra --dart-define=K=V (public values only)', required: false, default: '' }
+      firebase_secret: { description: 'Name of the secret holding base64 GoogleService-Info.plist (empty = no Firebase)', required: false, default: '' }
 concurrency: { group: '${{ inputs.repo }}', cancel-in-progress: false }
 jobs:
   testflight:
@@ -43,6 +45,14 @@ jobs:
           for f in ios/ci/*.mobileprovision; do
             U=$(security cms -D -i "$f" | plutil -extract UUID raw -o - -); cp "$f" "$PROF/$U.mobileprovision"; echo "profile $U"
           done
+      - name: GoogleService-Info.plist from secret
+        if: inputs.firebase_secret != ''
+        env: { PLIST_B64: '${{ secrets[inputs.firebase_secret] }}' }
+        run: |
+          [ -n "$PLIST_B64" ] || { echo "secret ${{ inputs.firebase_secret }} is empty or not set on this repo"; exit 1; }
+          printf '%s' "$PLIST_B64" | python3 -c 'import sys,base64;sys.stdout.buffer.write(base64.b64decode(sys.stdin.read()))' > ios/Runner/GoogleService-Info.plist
+          plutil -lint ios/Runner/GoogleService-Info.plist
+          plutil -extract BUNDLE_ID raw -o - ios/Runner/GoogleService-Info.plist
       - name: Flutter build
         run: |
           flutter pub get >$RUNNER_TEMP/pub.log 2>&1 || { tail -40 $RUNNER_TEMP/pub.log; exit 1; }
@@ -64,5 +74,5 @@ jobs:
           echo uploaded
       - if: always()
         run: |
-          rm -rf ~/.appstoreconnect/private_keys "$RUNNER_TEMP"/*.log
+          rm -rf ~/.appstoreconnect/private_keys "$RUNNER_TEMP"/*.log ios/Runner/GoogleService-Info.plist
           security delete-keychain $RUNNER_TEMP/build.keychain 2>/dev/null || true
