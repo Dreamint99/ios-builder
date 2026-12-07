@@ -55,6 +55,8 @@ jobs:
           printf '%s' "$PLIST_B64" | python3 -c 'import sys,base64;sys.stdout.buffer.write(base64.b64decode(sys.stdin.read()))' > ios/Runner/GoogleService-Info.plist
           plutil -lint ios/Runner/GoogleService-Info.plist
           plutil -extract BUNDLE_ID raw -o - ios/Runner/GoogleService-Info.plist
+      - name: App's own pre-build step (ios/ci/prebuild.sh, e.g. drop assets of features the store build does not have)
+        run: if [ -f ios/ci/prebuild.sh ]; then bash ios/ci/prebuild.sh; else echo none; fi
       - name: Flutter build
         run: |
           flutter pub get >$RUNNER_TEMP/pub.log 2>&1 || { tail -40 $RUNNER_TEMP/pub.log; exit 1; }
