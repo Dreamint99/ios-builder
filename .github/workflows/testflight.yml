@@ -14,6 +14,8 @@ on:
       app_dir: { description: 'Flutter app folder in the repo', required: true, default: '.' }
       build_number: { description: 'Build number (must grow)', required: true }
       dart_defines: { description: 'Extra --dart-define=K=V (public values only)', required: false, default: '' }
+      scan_only: { description: 'true = build + forbidden-strings check only, no archive/upload', required: false, default: 'false' }
+      forbidden: { description: 'Lowercase substrings separated by | that must not be in the binary (fails before upload)', required: false, default: '' }
       firebase_secret: { description: 'Name of the secret holding base64 GoogleService-Info.plist (empty = no Firebase)', required: false, default: '' }
 concurrency: { group: '${{ inputs.repo }}', cancel-in-progress: false }
 jobs:
@@ -60,12 +62,31 @@ jobs:
           flutter build ios --release --no-codesign --build-name "$VER" --build-number "${{ inputs.build_number }}" ${{ inputs.dart_defines }} >$RUNNER_TEMP/build.log 2>&1 \
             || { grep -iE "error|failed" $RUNNER_TEMP/build.log | tail -40; exit 1; }
           echo "built $VER (${{ inputs.build_number }})"
+      - name: Forbidden strings check (App Review 5.6)
+        if: inputs.forbidden != ''
+        env: { FORBIDDEN: '${{ inputs.forbidden }}' }
+        run: |
+          APP=build/ios/iphoneos/Runner.app
+          { strings -a "$APP/Frameworks/App.framework/App"; strings -a "$APP/Runner"; find "$APP/Frameworks/App.framework/flutter_assets" -type f \( -name '*.json' -o -name '*.txt' -o -name '*.html' \) -exec cat {} + 2>/dev/null; } \
+            | tr '[:upper:]' '[:lower:]' > $RUNNER_TEMP/strings.txt
+          echo "scanned $(wc -l < $RUNNER_TEMP/strings.txt) strings"
+          BAD=0
+          IFS='|' read -ra WORDS <<< "$FORBIDDEN"
+          for w in "${WORDS[@]}"; do
+            w=$(echo "$w" | tr '[:upper:]' '[:lower:]' | sed 's/^ *//;s/ *$//'); [ -z "$w" ] && continue
+            n=$(grep -cF -- "$w" $RUNNER_TEMP/strings.txt || true)
+            if [ "$n" != "0" ]; then echo "FOUND x$n: $w"; BAD=1; else echo "ok: $w"; fi
+          done
+          rm -f $RUNNER_TEMP/strings.txt
+          [ $BAD = 0 ] || { echo "forbidden strings in the binary — not uploading"; exit 1; }
       - name: Archive
+        if: inputs.scan_only != 'true'
         run: |
           xcodebuild -workspace ios/Runner.xcworkspace -scheme Runner -configuration Release -destination 'generic/platform=iOS' \
             -archivePath $RUNNER_TEMP/App.xcarchive archive >$RUNNER_TEMP/archive.log 2>&1 \
             || { grep -E "error:|signing" $RUNNER_TEMP/archive.log | tail -40; exit 1; }
       - name: Upload to TestFlight
+        if: inputs.scan_only != 'true'
         run: |
           xcodebuild -exportArchive -archivePath $RUNNER_TEMP/App.xcarchive -exportOptionsPlist ios/ci/ExportOptions.plist \
             -exportPath $RUNNER_TEMP/out -authenticationKeyPath ~/.appstoreconnect/private_keys/AuthKey_${{ secrets.ASC_KEY_ID }}.p8 \
