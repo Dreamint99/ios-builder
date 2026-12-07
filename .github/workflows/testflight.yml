@@ -77,7 +77,7 @@ jobs:
           for w in "${WORDS[@]}"; do
             w=$(echo "$w" | tr '[:upper:]' '[:lower:]' | sed 's/^ *//;s/ *$//'); [ -z "$w" ] && continue
             n=$(grep -cF -- "$w" $RUNNER_TEMP/strings.txt || true)
-            if [ "$n" != "0" ]; then echo "FOUND x$n: $w"; BAD=1; else echo "ok: $w"; fi
+            if [ "$n" != "0" ]; then echo "FOUND x$n: $w"; grep -F -- "$w" $RUNNER_TEMP/strings.txt | head -4 | cut -c1-160 | sed 's/^/    > /'; BAD=1; else echo "ok: $w"; fi
           done
           rm -f $RUNNER_TEMP/strings.txt
           [ $BAD = 0 ] || { echo "forbidden strings in the binary — not uploading"; exit 1; }
