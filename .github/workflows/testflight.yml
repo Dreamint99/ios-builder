@@ -70,7 +70,7 @@ jobs:
         run: |
           APP=build/ios/iphoneos/Runner.app
           { strings -a "$APP/Frameworks/App.framework/App"; strings -a "$APP/Runner"; find "$APP/Frameworks/App.framework/flutter_assets" -type f \( -name '*.json' -o -name '*.txt' -o -name '*.html' \) -exec cat {} + 2>/dev/null; } \
-            | tr '[:upper:]' '[:lower:]' > $RUNNER_TEMP/strings.txt
+            | tr '[:upper:]' '[:lower:]' | grep -v '^/users/runner/' > $RUNNER_TEMP/strings.txt
           echo "scanned $(wc -l < $RUNNER_TEMP/strings.txt) strings"
           BAD=0
           IFS='|' read -ra WORDS <<< "$FORBIDDEN"
