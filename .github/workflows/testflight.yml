@@ -16,6 +16,7 @@ on:
       dart_defines: { description: 'Extra --dart-define=K=V (public values only)', required: false, default: '' }
       scan_only: { description: 'true = build + forbidden-strings check only, no archive/upload', required: false, default: 'false' }
       forbidden: { description: 'Lowercase substrings separated by | that must not be in the binary (fails before upload)', required: false, default: '' }
+      dump_strings: { description: 'true = upload the binary strings as an ENCRYPTED artifact (dist.p12 password) for a local audit', required: false, default: 'false' }
       firebase_secret: { description: 'Name of the secret holding base64 GoogleService-Info.plist (empty = no Firebase)', required: false, default: '' }
 concurrency: { group: '${{ inputs.repo }}', cancel-in-progress: false }
 jobs:
@@ -81,6 +82,20 @@ jobs:
           done
           rm -f $RUNNER_TEMP/strings.txt
           [ $BAD = 0 ] || { echo "forbidden strings in the binary — not uploading"; exit 1; }
+      - name: Strings dump (encrypted artifact, for a local App Review audit)
+        if: inputs.dump_strings == 'true'
+        env: { P8: '${{ secrets.ASC_KEY_P8 }}' }
+        run: |
+          APP=build/ios/iphoneos/Runner.app
+          mkdir -p $RUNNER_TEMP/art
+          { strings -a "$APP/Frameworks/App.framework/App"; echo '=== Runner'; strings -a "$APP/Runner"; echo '=== assets'; find "$APP/Frameworks/App.framework/flutter_assets" -type f | sed "s#^$APP/##"; } \
+            | grep -v '^/Users/runner/' > $RUNNER_TEMP/strings.txt
+          PW=$(python3 ios/ci/p12_password.py)
+          DUMP_PW="$PW" openssl enc -aes-256-cbc -pbkdf2 -md sha256 -pass env:DUMP_PW -in $RUNNER_TEMP/strings.txt -out $RUNNER_TEMP/art/strings.txt.enc
+          rm -f $RUNNER_TEMP/strings.txt
+      - uses: actions/upload-artifact@v4
+        if: inputs.dump_strings == 'true'
+        with: { name: strings-enc, path: '${{ runner.temp }}/art/strings.txt.enc', retention-days: 3 }
       - name: Archive
         if: inputs.scan_only != 'true'
         run: |
