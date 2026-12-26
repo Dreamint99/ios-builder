@@ -24,7 +24,7 @@ on:
     inputs:
       bundle:   { description: 'Bundle id', required: true, default: 'com.immuslim.app' }
       device:   { description: 'Simulator model', required: true, default: 'iPhone 17 Pro Max' }
-      routes:   { description: 'Space-separated deep links ("-" = just launch)', required: false, default: '-' }
+      routes:   { description: 'Space-separated deep links ("-" = just launch). Append +X,Y to tap a point after landing, for a screen no link reaches', required: false, default: '-' }
       wait:     { description: 'Seconds to settle before each shot', required: false, default: '8' }
       latitude: { description: 'Simulated latitude', required: false, default: '23.8103' }
       longitude: { description: 'Simulated longitude', required: false, default: '90.4125' }
@@ -126,16 +126,23 @@ jobs:
           n=0
           for r in ${{ inputs.routes }}; do
             n=$((n+1))
-            name=$(printf '%02d-%s' "$n" "$(echo "$r" | sed -E 's#^[a-z]+://##; s#[/?=&]#_#g; s#^$#launch#')")
+            # A route may carry +X,Y: tap that point once the screen has
+            # landed. Some screens are sheets with no link of their own --
+            # reached by tapping the thing they belong to, as a user would.
+            url=${r%%+*}
+            after=""
+            case "$r" in *+*) after=${r#*+} ;; esac
+            name=$(printf '%02d-%s' "$n" "$(echo "$url" | sed -E 's#^[a-z]+://##; s#[/?=&]#_#g; s#^$#launch#')")
+            [ -z "$after" ] || name="$name-tap"
             # Cold-launch THROUGH the url. Calling openurl while the app is
             # already in front makes iOS put up an "Open in ...?" confirmation
             # that nothing here can tap, and the first run died on exactly that.
             xcrun simctl terminate "$DEV" ${{ inputs.bundle }} 2>/dev/null || true
             sleep 2
-            if [ "$r" = "-" ]; then
+            if [ "$url" = "-" ]; then
               xcrun simctl launch "$DEV" ${{ inputs.bundle }} >/dev/null
             else
-              xcrun simctl openurl "$DEV" "$r"
+              xcrun simctl openurl "$DEV" "$url"
               # Clear the "Open in ...?" sheet iOS puts over the deep link.
               if [ -n "${{ inputs.dismiss_tap }}" ]; then
                 sleep 2
@@ -144,6 +151,11 @@ jobs:
               fi
             fi
             sleep ${{ inputs.wait }}
+            if [ -n "$after" ]; then
+              echo "    tapping $after"
+              idb ui tap --udid "$DEV" "${after%,*}" "${after#*,}" 2>&1 | tail -2 || true
+              sleep 4
+            fi
             xcrun simctl io "$DEV" screenshot "$GITHUB_WORKSPACE/shots/$name.png"
             echo "  $name  $(du -h "$GITHUB_WORKSPACE/shots/$name.png" | cut -f1)"
           done
