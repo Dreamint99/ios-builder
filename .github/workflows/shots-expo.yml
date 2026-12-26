@@ -24,7 +24,7 @@ on:
     inputs:
       bundle:   { description: 'Bundle id', required: true, default: 'com.immuslim.app' }
       device:   { description: 'Simulator model', required: true, default: 'iPhone 17 Pro Max' }
-      routes:   { description: 'Space-separated deep links ("-" = just launch). Append +X,Y to tap a point after landing, for a screen no link reaches', required: false, default: '-' }
+      routes:   { description: 'Space-separated steps. "-" launches the app; a deep link opens it there. Append +X,Y;X,Y to tap points in order afterwards, which is how screens with no link of their own are reached', required: false, default: '-' }
       wait:     { description: 'Seconds to settle before each shot', required: false, default: '8' }
       latitude: { description: 'Simulated latitude', required: false, default: '23.8103' }
       longitude: { description: 'Simulated longitude', required: false, default: '90.4125' }
@@ -176,7 +176,8 @@ jobs:
             url=${r%%+*}
             after=""
             case "$r" in *+*) after=${r#*+} ;; esac
-            name=$(printf '%02d-%s' "$n" "$(echo "$url" | sed -E 's#^[a-z]+://##; s#[/?=&]#_#g; s#^$#launch#')")
+            base=$(echo "$url" | sed -E 's#^[a-z]+://##; s#[/?=&]#_#g; s#^-?$#launch#')
+            name=$(printf '%02d-%s' "$n" "$base")
             [ -z "$after" ] || name="$name-tap"
             # Cold-launch THROUGH the url. Calling openurl while the app is
             # already in front makes iOS put up an "Open in ...?" confirmation
@@ -196,9 +197,20 @@ jobs:
             fi
             sleep ${{ inputs.wait }}
             if [ -n "$after" ]; then
-              echo "    tapping $after"
-              idb ui tap --udid "$DEV" "${after%,*}" "${after#*,}"; echo "    tap exit $?"
-              sleep 4
+              # Points separated by ; are tapped in order, so a route can walk
+              # into the app the way a user does -- a tab, then a card, then
+              # whatever that opens. Deep links put an iOS confirmation sheet
+              # in the way that nothing here can clear; tapping has no such
+              # sheet, because the taps come from inside the running app.
+              OLD=$IFS; IFS=';'
+              for pt in $after; do
+                IFS=$OLD
+                echo "    tap ${pt}"
+                idb ui tap --udid "$DEV" "${pt%,*}" "${pt#*,}" || echo "    TAP FAILED"
+                sleep 4
+                IFS=';'
+              done
+              IFS=$OLD
             fi
             xcrun simctl io "$DEV" screenshot "$GITHUB_WORKSPACE/shots/$name.png"
             echo "  $name  $(du -h "$GITHUB_WORKSPACE/shots/$name.png" | cut -f1)"
