@@ -1,0 +1,103 @@
+# iPhone simulator screenshots for an EXPO app, from an EAS simulator build.
+#
+# The Flutter workflow next door builds on the runner. This one does not: the
+# app arrives as a finished simulator .app from EAS, so the runner only has to
+# boot a device, install it and press the shutter. Less to go wrong, and the
+# binary is the same pipeline that produces the real builds.
+#
+# WHY THE URL IS A SECRET AND NOT AN INPUT.
+#
+# This repo is public, so workflow_dispatch inputs are visible to anyone. An
+# EAS artifact URL is unguessable but unsigned, so it goes in a repo secret
+# instead and never reaches the log.
+#
+# WHY THE STATUS BAR IS OVERRIDDEN.
+#
+# Apple rejected I'm Muslim 1.0 under guideline 2.3.10 for shipping Android
+# status bars in its App Store screenshots. `simctl status_bar override` is
+# Apple's own way to set a clean one, and 9:41 is the time Apple puts on its
+# own marketing.
+name: Shots (Expo)
+run-name: shots-expo ${{ inputs.bundle }}
+on:
+  workflow_dispatch:
+    inputs:
+      bundle:   { description: 'Bundle id', required: true, default: 'com.immuslim.app' }
+      device:   { description: 'Simulator model', required: true, default: 'iPhone 17 Pro Max' }
+      routes:   { description: 'Space-separated deep links ("-" = just launch)', required: false, default: '-' }
+      wait:     { description: 'Seconds to settle before each shot', required: false, default: '8' }
+      latitude: { description: 'Simulated latitude', required: false, default: '23.8103' }
+      longitude: { description: 'Simulated longitude', required: false, default: '90.4125' }
+jobs:
+  shots:
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - name: Fetch the simulator build
+        env:
+          URL: ${{ secrets.SIM_BUILD_URL }}
+        run: |
+          if [ -z "$URL" ]; then echo "SIM_BUILD_URL secret is not set."; exit 1; fi
+          mkdir -p "$RUNNER_TEMP/app"
+          curl -sS -L -o "$RUNNER_TEMP/app/build.tar.gz" "$URL"
+          echo "downloaded $(du -h "$RUNNER_TEMP/app/build.tar.gz" | cut -f1)"
+          tar -xzf "$RUNNER_TEMP/app/build.tar.gz" -C "$RUNNER_TEMP/app"
+          APP=$(find "$RUNNER_TEMP/app" -maxdepth 2 -name '*.app' -type d | head -1)
+          if [ -z "$APP" ]; then echo "No .app inside the archive:"; ls -R "$RUNNER_TEMP/app" | head -40; exit 1; fi
+          echo "APP=$APP" >> $GITHUB_ENV
+          echo "app bundle: $(basename "$APP")"
+
+      - name: Boot the device
+        run: |
+          DEV=$(xcrun simctl list devices available \
+                | grep -F "${{ inputs.device }}" | head -1 \
+                | sed -E 's/.*\(([0-9A-F-]{36})\).*/\1/')
+          if [ -z "$DEV" ]; then
+            echo "No simulator matching \"${{ inputs.device }}\". Available:"
+            xcrun simctl list devices available | grep iPhone
+            exit 1
+          fi
+          echo "DEV=$DEV" >> $GITHUB_ENV
+          xcrun simctl boot "$DEV"; xcrun simctl bootstatus "$DEV" -b
+          xcrun simctl status_bar "$DEV" override \
+            --time 9:41 --batteryState charged --batteryLevel 100 \
+            --cellularBars 4 --wifiBars 3
+          xcrun simctl install "$DEV" "$APP"
+          for p in location notifications; do
+            xcrun simctl privacy "$DEV" grant $p ${{ inputs.bundle }} 2>/dev/null || true
+          done
+          xcrun simctl location "$DEV" set ${{ inputs.latitude }},${{ inputs.longitude }} 2>/dev/null || true
+          sw_vers; xcrun simctl list devices | grep -i booted
+
+      - name: Capture
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/shots"
+          # First launch on a clean install, before any deep link. This is the
+          # screen a new user sees, and the one most likely to be onboarding
+          # rather than the app -- so it is captured on purpose, to be looked at.
+          xcrun simctl launch "$DEV" ${{ inputs.bundle }} >/dev/null
+          sleep 6;  xcrun simctl io "$DEV" screenshot "$GITHUB_WORKSPACE/shots/00-first-launch-6s.png"
+          sleep 12; xcrun simctl io "$DEV" screenshot "$GITHUB_WORKSPACE/shots/00-first-launch-18s.png"
+          n=0
+          for r in ${{ inputs.routes }}; do
+            n=$((n+1))
+            name=$(printf '%02d-%s' "$n" "$(echo "$r" | sed -E 's#^[a-z]+://##; s#[/?=&]#_#g; s#^$#launch#')")
+            xcrun simctl terminate "$DEV" ${{ inputs.bundle }} 2>/dev/null || true
+            sleep 1
+            xcrun simctl launch "$DEV" ${{ inputs.bundle }} >/dev/null
+            sleep 3
+            [ "$r" = "-" ] || xcrun simctl openurl "$DEV" "$r"
+            sleep ${{ inputs.wait }}
+            xcrun simctl io "$DEV" screenshot "$GITHUB_WORKSPACE/shots/$name.png"
+            echo "  $name  $(du -h "$GITHUB_WORKSPACE/shots/$name.png" | cut -f1)"
+          done
+          echo; echo "captured:"
+          # Size every shot from its PNG header, so a device that booted at the
+          # wrong resolution is caught here and not after the upload.
+          for f in "$GITHUB_WORKSPACE"/shots/*.png; do
+            W=$(xxd -p -s 16 -l 4 "$f"); H=$(xxd -p -s 20 -l 4 "$f")
+            printf '  %-34s %dx%d  %s\n' "$(basename "$f")" "0x$W" "0x$H" "$(du -h "$f" | cut -f1)"
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: shots-expo, path: shots, retention-days: 5 }
