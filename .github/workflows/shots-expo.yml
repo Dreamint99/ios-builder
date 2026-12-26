@@ -110,6 +110,18 @@ jobs:
           sudo ln -sf "$COMPANION" /usr/local/bin/idb_companion
           ls -l /usr/local/bin/idb_companion
 
+          # Run the companion ourselves and connect to it. Letting the client
+          # spawn its own produced neither a tap nor an error message in the
+          # last run, and a tapper that fails in silence is worse than one
+          # that fails loudly: it costs a whole run to notice.
+          "$COMPANION" --udid "$DEV" --grpc-port 10882 \
+            > "$RUNNER_TEMP/companion.log" 2>&1 &
+          sleep 6
+          idb connect localhost 10882 || { cat "$RUNNER_TEMP/companion.log"; exit 1; }
+          echo "targets:"; idb list-targets | sed 's/^/   /'
+          echo "proving a tap lands:"
+          idb ui tap --udid "$DEV" 220 500; echo "  tap exit $?"
+
       - name: Seed stored state
         if: ${{ inputs.seed_json != '' }}
         env:
@@ -179,13 +191,13 @@ jobs:
               if [ -n "${{ inputs.dismiss_tap }}" ]; then
                 sleep 2
                 TAP_X=${TAP%,*}; TAP_Y=${TAP#*,}
-                idb ui tap --udid "$DEV" "$TAP_X" "$TAP_Y" 2>&1 | tail -2 || true
+                idb ui tap --udid "$DEV" "$TAP_X" "$TAP_Y"; echo "    dismiss tap exit $?"
               fi
             fi
             sleep ${{ inputs.wait }}
             if [ -n "$after" ]; then
               echo "    tapping $after"
-              idb ui tap --udid "$DEV" "${after%,*}" "${after#*,}" 2>&1 | tail -2 || true
+              idb ui tap --udid "$DEV" "${after%,*}" "${after#*,}"; echo "    tap exit $?"
               sleep 4
             fi
             xcrun simctl io "$DEV" screenshot "$GITHUB_WORKSPACE/shots/$name.png"
