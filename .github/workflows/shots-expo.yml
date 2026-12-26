@@ -28,6 +28,7 @@ on:
       wait:     { description: 'Seconds to settle before each shot', required: false, default: '8' }
       latitude: { description: 'Simulated latitude', required: false, default: '23.8103' }
       longitude: { description: 'Simulated longitude', required: false, default: '90.4125' }
+      dismiss_tap: { description: 'Point (x,y) to tap after each deep link, to clear the iOS "Open in?" sheet; empty to skip', required: false, default: '236,250' }
       seed_json: { description: 'AsyncStorage entries to write before capturing, as a JSON object of key -> value', required: false, default: '' }
 jobs:
   shots:
@@ -70,6 +71,19 @@ jobs:
           xcrun simctl location "$DEV" set ${{ inputs.latitude }},${{ inputs.longitude }} 2>/dev/null || true
           sw_vers; xcrun simctl list devices | grep -i booted
 
+      - name: Install a tapper
+        if: ${{ inputs.dismiss_tap != '' }}
+        run: |
+          # simctl can do everything here except touch the screen, and iOS puts
+          # an "Open in ...?" sheet in front of every custom-scheme deep link
+          # that arrives from outside the app. idb talks to CoreSimulator
+          # directly, so it taps without needing Accessibility permission --
+          # which a CI runner cannot grant itself.
+          brew install idb-companion 2>&1 | tail -3
+          python3 -m pip install --break-system-packages fb-idb 2>&1 | tail -3 \
+            || python3 -m pip install fb-idb 2>&1 | tail -3
+          echo "idb: $(idb --version 2>&1 || echo 'NOT AVAILABLE')"
+
       - name: Seed stored state
         if: ${{ inputs.seed_json != '' }}
         env:
@@ -99,6 +113,8 @@ jobs:
           echo "manifest is $(wc -c < "$DIR/manifest.json") bytes"
 
       - name: Capture
+        env:
+          TAP: ${{ inputs.dismiss_tap }}
         run: |
           mkdir -p "$GITHUB_WORKSPACE/shots"
           # First launch on a clean install, before any deep link. This is the
@@ -120,6 +136,12 @@ jobs:
               xcrun simctl launch "$DEV" ${{ inputs.bundle }} >/dev/null
             else
               xcrun simctl openurl "$DEV" "$r"
+              # Clear the "Open in ...?" sheet iOS puts over the deep link.
+              if [ -n "${{ inputs.dismiss_tap }}" ]; then
+                sleep 2
+                TAP_X=${TAP%,*}; TAP_Y=${TAP#*,}
+                idb ui tap --udid "$DEV" "$TAP_X" "$TAP_Y" 2>&1 | tail -2 || true
+              fi
             fi
             sleep ${{ inputs.wait }}
             xcrun simctl io "$DEV" screenshot "$GITHUB_WORKSPACE/shots/$name.png"
