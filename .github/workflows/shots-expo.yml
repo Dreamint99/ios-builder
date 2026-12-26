@@ -28,6 +28,7 @@ on:
       wait:     { description: 'Seconds to settle before each shot', required: false, default: '8' }
       latitude: { description: 'Simulated latitude', required: false, default: '23.8103' }
       longitude: { description: 'Simulated longitude', required: false, default: '90.4125' }
+      seed_json: { description: 'AsyncStorage entries to write before capturing, as a JSON object of key -> value', required: false, default: '' }
 jobs:
   shots:
     runs-on: macos-26
@@ -68,6 +69,34 @@ jobs:
           done
           xcrun simctl location "$DEV" set ${{ inputs.latitude }},${{ inputs.longitude }} 2>/dev/null || true
           sw_vers; xcrun simctl list devices | grep -i booted
+
+      - name: Seed stored state
+        if: ${{ inputs.seed_json != '' }}
+        env:
+          SEED: ${{ inputs.seed_json }}
+        run: |
+          # An app that has never been through onboarding shows onboarding, so
+          # a deep link to the home screen lands on a language picker. This
+          # writes the state a user would have after finishing it -- nothing
+          # the app would not have written itself -- straight into
+          # AsyncStorage, then lets the app read it back and render normally.
+          #
+          # The container only exists after a first launch, so the app is
+          # started once and stopped before anything is written.
+          xcrun simctl launch "$DEV" ${{ inputs.bundle }} >/dev/null
+          sleep 8
+          xcrun simctl terminate "$DEV" ${{ inputs.bundle }} 2>/dev/null || true
+          sleep 2
+          DATA=$(xcrun simctl get_app_container "$DEV" ${{ inputs.bundle }} data)
+          DIR="$DATA/Documents/RCTAsyncLocalStorage_V1"
+          mkdir -p "$DIR"
+          # AsyncStorage's manifest IS a flat JSON object of key -> stored
+          # string, so the seed is written as-is. Values must already be
+          # strings, exactly as the app would have stored them.
+          printf '%s' "$SEED" > "$DIR/manifest.json"
+          echo "seeded keys:"
+          grep -oE '"[^"]+":' "$DIR/manifest.json" | tr -d '":' | sed 's/^/   /'
+          echo "manifest is $(wc -c < "$DIR/manifest.json") bytes"
 
       - name: Capture
         run: |
