@@ -22,8 +22,9 @@ run-name: shots-expo ${{ inputs.bundle }}
 on:
   workflow_dispatch:
     inputs:
+      runner:   { description: 'Runner pool. macos-26 is arm64 and is often full; macos-15 is a different pool with the same 6.9-inch screen', required: false, default: 'macos-26' }
       bundle:   { description: 'Bundle id', required: true, default: 'com.immuslim.app' }
-      device:   { description: 'Simulator model', required: true, default: 'iPhone 17 Pro Max' }
+      device:   { description: 'Simulator model, as a grep -E pattern so a second choice can be given', required: true, default: 'iPhone 17 Pro Max|iPhone 16 Pro Max' }
       routes:   { description: 'Space-separated steps. "-" launches the app; a deep link opens it there. Append +X,Y;X,Y to tap points in order afterwards, which is how screens with no link of their own are reached', required: false, default: '-' }
       wait:     { description: 'Seconds to settle before each shot', required: false, default: '8' }
       latitude: { description: 'Simulated latitude', required: false, default: '23.8103' }
@@ -33,7 +34,7 @@ on:
       seed_json: { description: 'AsyncStorage entries to write before capturing, as a JSON object of key -> value', required: false, default: '' }
 jobs:
   shots:
-    runs-on: macos-26
+    runs-on: ${{ inputs.runner }}
     timeout-minutes: 45
     steps:
       - name: Fetch the simulator build
@@ -61,7 +62,7 @@ jobs:
             sudo systemsetup -gettimezone 2>&1 | tail -1 || true
           fi
           DEV=$(xcrun simctl list devices available \
-                | grep -F "${{ inputs.device }}" | head -1 \
+                | grep -E "${{ inputs.device }}" | head -1 \
                 | sed -E 's/.*\(([0-9A-F-]{36})\).*/\1/')
           if [ -z "$DEV" ]; then
             echo "No simulator matching \"${{ inputs.device }}\". Available:"
