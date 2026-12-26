@@ -82,7 +82,14 @@ jobs:
           brew install idb-companion 2>&1 | tail -3
           python3 -m pip install --break-system-packages fb-idb 2>&1 | tail -3 \
             || python3 -m pip install fb-idb 2>&1 | tail -3
-          echo "idb: $(idb --version 2>&1 || echo 'NOT AVAILABLE')"
+          # fb-idb hard-codes /usr/local/bin/idb_companion, the Intel Homebrew
+          # path. On Apple Silicon brew installs to /opt/homebrew/bin, so every
+          # tap in the last run died on FileNotFoundError. Bridge the two.
+          COMPANION=$(command -v idb_companion || echo "$(brew --prefix)/bin/idb_companion")
+          echo "companion at: $COMPANION"
+          sudo mkdir -p /usr/local/bin
+          sudo ln -sf "$COMPANION" /usr/local/bin/idb_companion
+          ls -l /usr/local/bin/idb_companion
 
       - name: Seed stored state
         if: ${{ inputs.seed_json != '' }}
@@ -102,7 +109,11 @@ jobs:
           xcrun simctl terminate "$DEV" ${{ inputs.bundle }} 2>/dev/null || true
           sleep 2
           DATA=$(xcrun simctl get_app_container "$DEV" ${{ inputs.bundle }} data)
-          DIR="$DATA/Documents/RCTAsyncLocalStorage_V1"
+          # RNCAsyncStorage.mm builds this path: Application Support, then the
+          # bundle id, then RCTAsyncLocalStorage_V1. The Documents/ path next
+          # to it in that file is the one marked _deprecated, and writing there
+          # is why the last run's seed was ignored.
+          DIR="$DATA/Library/Application Support/${{ inputs.bundle }}/RCTAsyncLocalStorage_V1"
           mkdir -p "$DIR"
           # AsyncStorage's manifest IS a flat JSON object of key -> stored
           # string, so the seed is written as-is. Values must already be
@@ -111,6 +122,8 @@ jobs:
           echo "seeded keys:"
           grep -oE '"[^"]+":' "$DIR/manifest.json" | tr -d '":' | sed 's/^/   /'
           echo "manifest is $(wc -c < "$DIR/manifest.json") bytes"
+          echo "what the app itself created:"
+          find "$DATA/Library/Application Support" "$DATA/Documents" -maxdepth 3 2>/dev/null | sed 's#.*/Data/Application/[^/]*/#   #'
 
       - name: Capture
         env:
