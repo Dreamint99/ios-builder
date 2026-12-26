@@ -29,6 +29,7 @@ on:
       latitude: { description: 'Simulated latitude', required: false, default: '23.8103' }
       longitude: { description: 'Simulated longitude', required: false, default: '90.4125' }
       dismiss_tap: { description: 'Point (x,y) to tap after each deep link, to clear the iOS "Open in?" sheet; empty to skip', required: false, default: '236,250' }
+      timezone: { description: 'Olson timezone for the device clock, e.g. Asia/Dhaka. Empty keeps the runner at UTC', required: false, default: 'Asia/Dhaka' }
       seed_json: { description: 'AsyncStorage entries to write before capturing, as a JSON object of key -> value', required: false, default: '' }
 jobs:
   shots:
@@ -51,6 +52,14 @@ jobs:
 
       - name: Boot the device
         run: |
+          # A simulator takes its clock from the host, and a CI runner is UTC.
+          # Dhaka's fajr at 5:18 then reads "11:18 PM" on the home screen:
+          # the times are right and the screenshot looks broken, which on a
+          # store page is the same thing as being wrong.
+          if [ -n "${{ inputs.timezone }}" ]; then
+            sudo systemsetup -settimezone "${{ inputs.timezone }}" 2>&1 | tail -1 || true
+            sudo systemsetup -gettimezone 2>&1 | tail -1 || true
+          fi
           DEV=$(xcrun simctl list devices available \
                 | grep -F "${{ inputs.device }}" | head -1 \
                 | sed -E 's/.*\(([0-9A-F-]{36})\).*/\1/')
@@ -70,6 +79,7 @@ jobs:
           done
           xcrun simctl location "$DEV" set ${{ inputs.latitude }},${{ inputs.longitude }} 2>/dev/null || true
           sw_vers; xcrun simctl list devices | grep -i booted
+          echo "device clock: $(xcrun simctl spawn "$DEV" date 2>/dev/null || date)"
 
       - name: Install a tapper
         if: ${{ inputs.dismiss_tap != '' }}
@@ -79,13 +89,22 @@ jobs:
           # that arrives from outside the app. idb talks to CoreSimulator
           # directly, so it taps without needing Accessibility permission --
           # which a CI runner cannot grant itself.
-          brew install idb-companion 2>&1 | tail -3
+          # idb-companion lives in facebook/fb, not homebrew-core. Without the
+          # tap, brew quietly resolves the name to an unrelated cask and the
+          # last run symlinked nothing -- so every tap failed silently.
+          brew tap facebook/fb 2>&1 | tail -2 || true
+          brew install facebook/fb/idb-companion 2>&1 | tail -3 \
+            || brew install idb-companion 2>&1 | tail -3 || true
           python3 -m pip install --break-system-packages fb-idb 2>&1 | tail -3 \
             || python3 -m pip install fb-idb 2>&1 | tail -3
           # fb-idb hard-codes /usr/local/bin/idb_companion, the Intel Homebrew
           # path. On Apple Silicon brew installs to /opt/homebrew/bin, so every
           # tap in the last run died on FileNotFoundError. Bridge the two.
-          COMPANION=$(command -v idb_companion || echo "$(brew --prefix)/bin/idb_companion")
+          COMPANION=$(command -v idb_companion || true)
+          if [ -z "$COMPANION" ]; then
+            echo "::error::idb_companion did not install -- deep links cannot be confirmed"
+            exit 1
+          fi
           echo "companion at: $COMPANION"
           sudo mkdir -p /usr/local/bin
           sudo ln -sf "$COMPANION" /usr/local/bin/idb_companion
