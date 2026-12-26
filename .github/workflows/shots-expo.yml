@@ -82,11 +82,16 @@ jobs:
           for r in ${{ inputs.routes }}; do
             n=$((n+1))
             name=$(printf '%02d-%s' "$n" "$(echo "$r" | sed -E 's#^[a-z]+://##; s#[/?=&]#_#g; s#^$#launch#')")
+            # Cold-launch THROUGH the url. Calling openurl while the app is
+            # already in front makes iOS put up an "Open in ...?" confirmation
+            # that nothing here can tap, and the first run died on exactly that.
             xcrun simctl terminate "$DEV" ${{ inputs.bundle }} 2>/dev/null || true
-            sleep 1
-            xcrun simctl launch "$DEV" ${{ inputs.bundle }} >/dev/null
-            sleep 3
-            [ "$r" = "-" ] || xcrun simctl openurl "$DEV" "$r"
+            sleep 2
+            if [ "$r" = "-" ]; then
+              xcrun simctl launch "$DEV" ${{ inputs.bundle }} >/dev/null
+            else
+              xcrun simctl openurl "$DEV" "$r"
+            fi
             sleep ${{ inputs.wait }}
             xcrun simctl io "$DEV" screenshot "$GITHUB_WORKSPACE/shots/$name.png"
             echo "  $name  $(du -h "$GITHUB_WORKSPACE/shots/$name.png" | cut -f1)"
