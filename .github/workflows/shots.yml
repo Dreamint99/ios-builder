@@ -66,7 +66,7 @@ jobs:
               if [ "$r" = "-" ]; then xcrun simctl launch "$DEV" ${{ inputs.bundle }} >/dev/null
               else SIMCTL_CHILD_SHOT_ROUTE="$r" xcrun simctl launch "$DEV" ${{ inputs.bundle }} >/dev/null; fi
               sleep 6; xcrun simctl io "$DEV" screenshot "$GITHUB_WORKSPACE/shots/$mode-$n-a.png" >/dev/null 2>&1
-              sleep ${{ inputs.wait }}; xcrun simctl io "$DEV" screenshot "$GITHUB_WORKSPACE/shots/$mode-$n-$(echo $r | tr '/?=&' '____').png" >/dev/null 2>&1
+              sleep ${{ inputs.wait }}; xcrun simctl io "$DEV" screenshot "$GITHUB_WORKSPACE/shots/$mode-$n-$(echo $r | tr '/?=&:' '_____').png" >/dev/null 2>&1
             done
           done
           kill %1 2>/dev/null || true

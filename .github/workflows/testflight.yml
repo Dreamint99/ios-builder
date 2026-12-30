@@ -17,6 +17,7 @@ on:
       scan_only: { description: 'true = build + forbidden-strings check only, no archive/upload', required: false, default: 'false' }
       forbidden: { description: 'Lowercase substrings separated by | that must not be in the binary (fails before upload)', required: false, default: '' }
       dump_strings: { description: 'true = upload the binary strings as an ENCRYPTED artifact (dist.p12 password) for a local audit', required: false, default: 'false' }
+      defines_secret: { description: 'Name of the secret holding a --dart-define-from-file JSON (empty = none)', required: false, default: '' }
       firebase_secret: { description: 'Name of the secret holding base64 GoogleService-Info.plist (empty = no Firebase)', required: false, default: '' }
 concurrency: { group: '${{ inputs.repo }}', cancel-in-progress: false }
 jobs:
@@ -59,10 +60,12 @@ jobs:
       - name: App's own pre-build step (ios/ci/prebuild.sh, e.g. drop assets of features the store build does not have)
         run: if [ -f ios/ci/prebuild.sh ]; then bash ios/ci/prebuild.sh; else echo none; fi
       - name: Flutter build
+        env: { DEFINES_JSON: '${{ inputs.defines_secret != '''' && secrets[inputs.defines_secret] || '''' }}' }
         run: |
+          DF=''; if [ -n "${{ inputs.defines_secret }}" ]; then [ -n "$DEFINES_JSON" ] || { echo 'defines secret is empty'; exit 1; }; printf '%s' "$DEFINES_JSON" > $RUNNER_TEMP/defines.json; DF="--dart-define-from-file=$RUNNER_TEMP/defines.json"; fi
           flutter pub get >$RUNNER_TEMP/pub.log 2>&1 || { tail -40 $RUNNER_TEMP/pub.log; exit 1; }
           VER=$(grep '^version:' pubspec.yaml | sed -E 's/version: *([^+]+).*/\1/')
-          flutter build ios --release --no-codesign --build-name "$VER" --build-number "${{ inputs.build_number }}" ${{ inputs.dart_defines }} >$RUNNER_TEMP/build.log 2>&1 \
+          flutter build ios --release --no-codesign --build-name "$VER" --build-number "${{ inputs.build_number }}" $DF ${{ inputs.dart_defines }} >$RUNNER_TEMP/build.log 2>&1 \
             || { grep -iE "error|failed" $RUNNER_TEMP/build.log | tail -40; exit 1; }
           echo "built $VER (${{ inputs.build_number }})"
       - name: Forbidden strings check (App Review 5.6)
@@ -112,5 +115,5 @@ jobs:
           echo uploaded
       - if: always()
         run: |
-          rm -rf ~/.appstoreconnect/private_keys "$RUNNER_TEMP"/*.log ios/Runner/GoogleService-Info.plist
+          rm -rf ~/.appstoreconnect/private_keys "$RUNNER_TEMP"/*.log "$RUNNER_TEMP"/defines.json ios/Runner/GoogleService-Info.plist
           security delete-keychain $RUNNER_TEMP/build.keychain 2>/dev/null || true
