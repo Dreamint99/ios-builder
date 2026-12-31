@@ -65,6 +65,8 @@ jobs:
             for r in ${{ inputs.routes }}; do
               n=$((n+1))
               xcrun simctl terminate "$DEV" ${{ inputs.bundle }} 2>/dev/null || true
+              DATA=$(xcrun simctl get_app_container "$DEV" ${{ inputs.bundle }} data 2>/dev/null || true)
+              if [ -n "$DATA" ]; then mkdir -p "$DATA/Documents"; printf '%s' "$r" > "$DATA/Documents/shot_route"; fi
               if [ "$r" = "-" ]; then xcrun simctl launch "$DEV" ${{ inputs.bundle }} >/dev/null
               else SIMCTL_CHILD_SHOT_ROUTE="$r" xcrun simctl launch "$DEV" ${{ inputs.bundle }} >/dev/null; fi
               sleep 6; xcrun simctl io "$DEV" screenshot "$GITHUB_WORKSPACE/shots/$mode-$n-a.png" >/dev/null 2>&1
